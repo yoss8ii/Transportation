@@ -1,0 +1,40 @@
+<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Transport – Chauffeur</title><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css"><link rel="stylesheet" href="style.css"></head><body>
+<div class="app"><div id="m"></div><div class="sheet"><div class="grab"></div>
+<div style="display:flex;justify-content:space-between;align-items:center"><h1 id="hd">Chauffeur</h1><button class="btn sec sm" onclick="out()">Déconnexion</button></div><div id="info" class="mut"></div><div id="err" class="mut"></div>
+<div class="tabs" style="margin-top:8px"><button data-d="to_work" class="on">Aller</button><button data-d="to_home">Retour</button></div>
+<button id="go" class="btn">Démarrer la tournée</button><div id="gps" class="mut"></div>
+<h3>Mes agents</h3><div id="list"></div>
+<div id="cp" hidden><h3 id="ct"></h3><div id="ch" class="chat"></div><div style="display:flex;gap:6px"><input id="ci" placeholder="Message…"><button id="cs" class="btn sm">Envoyer</button></div></div>
+</div></div><script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script><script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script><script src="config.js"></script><script src="core.js"></script>
+<script>
+let ME,AS=[],AG={},dir='to_work',on=false,watch=null,map,lyr,car,lastSend=0,ca=null,wl=null;const SIM=location.search.includes('sim'),day=todayStr();
+const gname=g=>g?g.first_name+' '+g.last_name:'?',err=t=>$('#err').textContent=t||'';
+async function load(){const a=await sb.from('assignments').select('*').eq('driver_id',ME.id).eq('day',day).eq('direction',dir);AS=a.data||[];
+const ids=AS.map(x=>x.agent_id);AG={};if(ids.length){const g=await sb.from('agents').select('*').in('id',ids);(g.data||[]).forEach(x=>AG[x.id]=x)}
+const O=CFG.office;AS.sort((x,y)=>{const dx=dist(O,AG[x.agent_id]||O),dy=dist(O,AG[y.agent_id]||O);return dir=='to_work'?dy-dx:dx-dy});render()}
+function render(){$('#info').textContent=(ME.plate||'')+' · '+AS.length+' agents · '+(on?'Tournée en cours':'Tournée non démarrée');
+set($('#list'),AS.map(a=>{const g=AG[a.agent_id]||{};return '<div class="row"><div style="flex:1"><b>'+esc(gname(g))+'</b><div class="mut">'+esc(g.address||'')+' · '+(dir=='to_work'?hm(a.shift_start,-60):hm(a.shift_start,540))+'</div><span class="chip">'+ST[a.status]+'</span> '+(['wait','present','arrived'].includes(a.status)?'<button class="btn sm" data-s="picked" data-i="'+a.id+'">Ramassé</button> <button class="btn sec sm" data-s="absent" data-i="'+a.id+'">Absent</button> ':'')+(a.status=='picked'?'<button class="btn sec sm" data-s="dropped" data-i="'+a.id+'">Déposé</button> ':'')+'<button class="btn sec sm" data-c="'+a.agent_id+'">Chat</button></div><a class="chip" href="tel:'+esc(g.phone||'')+'">📞</a></div>'}).join('')||'<div class="mut">Aucun agent affecté pour ce trajet aujourd’hui</div>');
+$('#go').textContent=on?'Terminer la tournée':'Démarrer la tournée';
+lyr.clearLayers();AS.forEach(a=>{const g=AG[a.agent_id];if(g&&g.lat!=null)L.marker([g.lat,g.lng],{icon:ico('',{arrived:'#f59e0b',present:'#10b981',picked:'#9ca3af',dropped:'#9ca3af',absent:'#ef4444'}[a.status]||'#000')}).addTo(lyr).bindPopup(esc(gname(g)))})}
+async function setSt(id,s){const a=AS.find(x=>x.id==id);if(!a||a.status==s)return;a.status=s;render();const r=await sb.from('assignments').update({status:s}).eq('id',id);if(r.error)err(r.error.message)}
+function onPos(la,ln,hd,sp){const c={lat:la,lng:ln};if(!car)car=L.marker([la,ln],{icon:ico('🚐','#000')}).addTo(map);else car.setLatLng([la,ln]);
+AS.forEach(a=>{const g=AG[a.agent_id];if(!g||g.lat==null)return;const nearA=dist(c,g)<60,nearO=dist(c,CFG.office)<120;
+if(dir=='to_work'){if(['wait','present'].includes(a.status)&&nearA)setSt(a.id,'arrived');if(a.status=='picked'&&nearO)setSt(a.id,'dropped')}
+else{if(['wait','present'].includes(a.status)&&nearO)setSt(a.id,'arrived');if(a.status=='picked'&&nearA)setSt(a.id,'dropped')}});
+const t=Date.now();if(t-lastSend>5000){lastSend=t;sb.from('driver_locations').upsert({driver_id:ME.id,lat:la,lng:ln,heading:hd,speed:sp,trip_active:true,direction:dir,updated_at:new Date().toISOString()}).then(r=>r.error&&err(r.error.message))}}
+async function start(){on=true;render();
+if(SIM){$('#gps').textContent='Mode simulation : touchez la carte pour déplacer la voiture';return}
+if(!navigator.geolocation){$('#gps').textContent='GPS indisponible';return}
+watch=navigator.geolocation.watchPosition(p=>{$('#gps').textContent='GPS actif (±'+Math.round(p.coords.accuracy)+' m)';onPos(p.coords.latitude,p.coords.longitude,p.coords.heading,p.coords.speed)},e=>$('#gps').textContent='GPS : '+e.message,{enableHighAccuracy:true,maximumAge:2000});
+try{wl=await navigator.wakeLock.request('screen')}catch(e){}}
+async function stop(){on=false;if(watch!=null)navigator.geolocation.clearWatch(watch);watch=null;try{wl&&wl.release()}catch(e){}
+const l=car?car.getLatLng():null;if(l)await sb.from('driver_locations').upsert({driver_id:ME.id,lat:l.lat,lng:l.lng,trip_active:false,direction:dir,updated_at:new Date().toISOString()});$('#gps').textContent='';render()}
+$('#go').onclick=()=>on?stop():start();
+$$('.tabs button').forEach(b=>b.onclick=async()=>{if(on)return err('Terminez la tournée avant de changer de trajet');err('');dir=b.dataset.d;$$('.tabs button').forEach(x=>x.classList.toggle('on',x==b));await load()});
+$('#list').onclick=e=>{const t=e.target.dataset;if(t.s)setSt(t.i,t.s);if(t.c){ca=t.c;$('#cp').hidden=false;$('#ct').textContent='Chat · '+gname(AG[ca]);chat()}};
+async function chat(){if(!ca)return;const r=await sb.from('messages').select('*').eq('agent_id',ca).eq('day',day).order('created_at');set($('#ch'),(r.data||[]).map(m=>'<div class="b'+(m.sender=='driver'?' me':'')+'">'+esc(m.body)+'</div>').join('')||'<div class="mut">Aucun message</div>');$('#ch').scrollTop=1e6}
+$('#cs').onclick=async()=>{const t=$('#ci').value.trim();if(!t||!ca)return;$('#ci').value='';const r=await sb.from('messages').insert({agent_id:ca,driver_id:ME.id,sender:'driver',body:t});if(r.error)err(r.error.message);chat()};
+boot('driver',async u=>{const r=await sb.from('drivers').select('*').eq('user_id',u.id).maybeSingle();if(!r.data){$('#hd').textContent='Fiche introuvable';return}ME=r.data;$('#hd').textContent=ME.name;
+map=mkMap('m');lyr=L.layerGroup().addTo(map);if(SIM)map.on('click',e=>on&&onPos(e.latlng.lat,e.latlng.lng,0,0));await load();
+sb.channel('drv').on('postgres_changes',{event:'*',schema:'public',table:'assignments'},()=>later(load)).on('postgres_changes',{event:'INSERT',schema:'public',table:'messages'},()=>chat()).subscribe()});
+</script></body></html>

@@ -1,0 +1,30 @@
+<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Transport – Agent</title><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css"><link rel="stylesheet" href="style.css"></head><body>
+<div class="app"><div id="m"></div><div class="sheet"><div class="grab"></div>
+<div style="display:flex;justify-content:space-between;align-items:center"><h1 id="hd">Mon transport</h1><button class="btn sec sm" onclick="out()">Déconnexion</button></div><div id="err" class="mut"></div>
+<div id="st"></div><div id="pr"></div><div id="dc"></div>
+<h3>Discussion avec mon chauffeur</h3><div id="ch" class="chat"></div><div style="display:flex;gap:6px"><input id="ci" placeholder="Message…"><button id="cs" class="btn sm">Envoyer</button></div>
+<h3>Mon planning du jour</h3><div id="pl"></div></div></div><script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script><script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script><script src="config.js"></script><script src="core.js"></script>
+<script>
+let ME,AS=[],DRV={},LOC=null,cur=null,map,carM,homeM,day=todayStr();const err=t=>$('#err').textContent=t||'';
+const dn=['dim.','lun.','mar.','mer.','jeu.','ven.','sam.'];
+async function load(){const a=await sb.from('assignments').select('*').eq('agent_id',ME.id).eq('day',day).order('direction',{ascending:false});AS=a.data||[];
+const ids=[...new Set(AS.map(x=>x.driver_id).filter(Boolean))];DRV={};if(ids.length){const d=await sb.from('drivers').select('*').in('id',ids);(d.data||[]).forEach(x=>DRV[x.id]=x)}
+cur=AS.find(a=>['wait','present','arrived','picked'].includes(a.status))||AS[0]||null;await loc();render();chat()}
+async function loc(){LOC=null;if(!cur||!cur.driver_id)return;const r=await sb.from('driver_locations').select('*').eq('driver_id',cur.driver_id).maybeSingle();LOC=r.data}
+function render(){const a=cur,d=a&&DRV[a.driver_id];let h='';
+if(!a)h='Pas de trajet aujourd’hui';else if(!d)h='Chauffeur pas encore affecté';else if(a.status=='dropped')h='Vous êtes arrivé(e) ✓';else if(a.status=='absent')h='Marqué(e) absent(e)';
+else if(!LOC)h=(DIR[a.direction])+' · prise en charge à '+(a.direction=='to_work'?hm(a.shift_start,-60):hm(a.shift_start,540));
+else if(a.status=='picked')h='En route';else{const m=dist(LOC,ME)/(CFG.speedKmh*1000/60);h=a.status=='arrived'||m<1?'Votre chauffeur est arrivé':'Arrive dans ≈ '+Math.max(1,Math.round(m))+' min'}
+set($('#st'),'<h1>'+h+'</h1><div class="mut">'+(a&&d&&!LOC&&!['dropped','absent'].includes(a.status)?'Position du chauffeur visible pendant le trajet uniquement':'')+'</div>'+(a?'<span class="chip">'+ST[a.status]+'</span>':''));
+$('#pr').innerHTML=a&&d&&a.status=='wait'?'<button class="btn" id="pb" style="margin:10px 0">Je suis présent(e) pour le ramassage</button>':'';
+set($('#dc'),d?'<div class="row"><div class="av">'+esc(d.name.split(' ').map(x=>x[0]).join('').slice(0,2))+'</div><div style="flex:1"><b>'+esc(d.name)+'</b><div class="mut">'+esc(d.plate||'')+'</div></div><a class="chip" href="tel:'+esc(d.phone||'')+'">📞 Appeler</a></div>':'');
+set($('#pl'),AS.map(x=>'<div class="row"><div style="flex:1"><b>'+DIR[x.direction]+' · '+(x.direction=='to_work'?hm(x.shift_start,-60):hm(x.shift_start,540))+'</b><div class="mut">'+(x.direction=='to_work'?esc(ME.address||'')+' → Bureau':'Bureau → '+esc(ME.address||''))+' · shift '+x.shift_start.slice(0,5)+'</div></div><span class="chip">'+ST[x.status]+'</span></div>').join('')+'<div class="mut">Jours off : '+(ME.offs.map(i=>dn[i]).join(', ')||'aucun')+'</div>');
+if(LOC){const p=[LOC.lat,LOC.lng];carM?carM.setLatLng(p):carM=L.marker(p,{icon:ico('🚐','#000')}).addTo(map)}else if(carM){carM.remove();carM=null}}
+async function chat(){const d=cur&&DRV[cur.driver_id];if(!d)return set($('#ch'),'<div class="mut">Pas de chauffeur</div>');const r=await sb.from('messages').select('*').eq('agent_id',ME.id).eq('driver_id',d.id).eq('day',day).order('created_at');set($('#ch'),(r.data||[]).map(m=>'<div class="b'+(m.sender=='agent'?' me':'')+'">'+esc(m.body)+'</div>').join('')||'<div class="mut">Aucun message</div>');$('#ch').scrollTop=1e6}
+$('#pr').onclick=async e=>{if(e.target.id=='pb'){const r=await sb.from('assignments').update({status:'present'}).eq('id',cur.id);if(r.error)err(r.error.message);load()}};
+$('#cs').onclick=async()=>{const t=$('#ci').value.trim(),d=cur&&DRV[cur.driver_id];if(!t||!d)return;$('#ci').value='';const r=await sb.from('messages').insert({agent_id:ME.id,driver_id:d.id,sender:'agent',body:t});if(r.error)err(r.error.message);chat()};
+boot('agent',async u=>{const r=await sb.from('agents').select('*').eq('user_id',u.id).maybeSingle();if(!r.data){$('#hd').textContent='Fiche introuvable';return}ME=r.data;$('#hd').textContent='Bonjour '+ME.first_name;
+map=mkMap('m');if(ME.lat!=null){homeM=L.marker([ME.lat,ME.lng],{icon:ico('🏠','#10b981')}).addTo(map);map.setView([ME.lat,ME.lng],14)}await load();
+sb.channel('agt').on('postgres_changes',{event:'*',schema:'public',table:'assignments'},()=>later(load)).on('postgres_changes',{event:'*',schema:'public',table:'driver_locations'},async()=>{await loc();render()}).on('postgres_changes',{event:'INSERT',schema:'public',table:'messages'},()=>chat()).subscribe();
+setInterval(async()=>{await loc();render()},6000)});
+</script></body></html>
